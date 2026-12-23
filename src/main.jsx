@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { createClient } from "@supabase/supabase-js";
 import {
   CalendarDays, ClipboardList, Download, RefreshCw,
-  Plus, ChevronLeft, ChevronRight, School,
+  Plus, ChevronLeft, ChevronRight,
   Pencil, Trash2, Copy, KeyRound, X, ShieldCheck
 } from "lucide-react";
 import "./style.css";
@@ -26,11 +26,10 @@ const ROOMS = [
   "Phòng Sinh học"
 ];
 
-const SCHOOL_YEARS = [
-  "2024-2025", "2025-2026", "2026-2027",
-  "2027-2028", "2028-2029", "2029-2030",
-  "2030-2031"
-];
+const SCHOOL_YEARS = Array.from(
+  { length: 10 },
+  (_, i) => `${2026 + i}-${2027 + i}`
+);
 
 const DAYS = [
   "Chủ nhật", "Thứ hai", "Thứ ba",
@@ -63,6 +62,27 @@ const weekDates = (base) =>
     d.setDate(d.getDate() + i);
     return iso(d);
   });
+
+const academicRange = (schoolYear, type, weekStart) => {
+  if (type === "week") {
+    const start = mondayOf(weekStart);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 5);
+    return [iso(start), iso(end)];
+  }
+
+  const startYear = Number(String(schoolYear).slice(0, 4));
+
+  if (type === "semester1") {
+    return [`${startYear}-09-01`, `${startYear}-12-31`];
+  }
+
+  if (type === "semester2") {
+    return [`${startYear + 1}-01-01`, `${startYear + 1}-05-31`];
+  }
+
+  return [`${startYear}-09-01`, `${startYear + 1}-05-31`];
+};
 
 const blank = {
   booking_date: todayISO(),
@@ -101,6 +121,10 @@ function App() {
   const [form, setForm] = useState(blank);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // Mặc định luôn mở trang đăng ký
+  const [activePage, setActivePage] = useState("booking");
+
   const [view, setView] = useState("week");
   const [myTeacherName, setMyTeacherName] = useState("");
 
@@ -108,6 +132,11 @@ function App() {
   const [editId, setEditId] = useState(null);
   const [editToken, setEditToken] = useState("");
   const [lastCreated, setLastCreated] = useState(null);
+
+  const [reportRows, setReportRows] = useState([]);
+  const [reportType, setReportType] = useState("week");
+  const [reportRoom, setReportRoom] = useState("Tất cả phòng");
+  const [reportBusy, setReportBusy] = useState(false);
 
   const [recoveryToken, setRecoveryToken] = useState("");
   const [recoveryResult, setRecoveryResult] = useState(null);
@@ -126,6 +155,10 @@ function App() {
   useEffect(() => {
     if (supabase) refresh();
   }, [week, room, schoolYear]);
+
+  useEffect(() => {
+    if (supabase) refreshReport();
+  }, [schoolYear]);
 
   const visibleRows = useMemo(() => {
     if (view !== "mine") return rows;
@@ -162,6 +195,42 @@ function App() {
     }
 
     setBusy(false);
+  }
+
+  async function refreshReport() {
+    if (!supabase) return;
+
+    setReportBusy(true);
+    const collected = [];
+    const pageSize = 1000;
+    let from = 0;
+
+    try {
+      while (true) {
+        const { data, error } = await supabase
+          .from("bookings")
+          .select(
+            "id, booking_date, period, lesson_title, teacher_name, room_name, equipment_set, school_year"
+          )
+          .eq("school_year", schoolYear)
+          .order("booking_date")
+          .order("period")
+          .range(from, from + pageSize - 1);
+
+        if (error) throw error;
+
+        collected.push(...(data || []));
+
+        if (!data || data.length < pageSize) break;
+        from += pageSize;
+      }
+
+      setReportRows(collected);
+    } catch (error) {
+      setNotice("Không tải được dữ liệu thống kê: " + error.message);
+    } finally {
+      setReportBusy(false);
+    }
   }
 
   function openNew(date, period) {
@@ -290,7 +359,9 @@ function App() {
       setEditToken("");
       setForm({ ...blank, teacher_name: form.teacher_name.trim() });
       setNotice("Đã cập nhật phiếu đăng ký thành công.");
+
       await refresh();
+      await refreshReport();
       return;
     }
 
@@ -328,6 +399,7 @@ function App() {
     };
 
     setTokens(newTokens);
+
     setLastCreated({
       id: result.id,
       token: result.manage_token,
@@ -346,6 +418,7 @@ function App() {
     });
 
     await refresh();
+    await refreshReport();
   }
 
   async function recoverBooking(e) {
@@ -440,7 +513,9 @@ function App() {
     setTokens(newTokens);
 
     setNotice("Đã xóa phiếu đăng ký.");
+
     await refresh();
+    await refreshReport();
   }
 
   async function copyToken(token) {
@@ -480,15 +555,71 @@ Ma nay dung de sua hoac xoa phieu dang ky.
     URL.revokeObjectURL(url);
   }
 
+  const reportRange = useMemo(
+    () => academicRange(schoolYear, reportType, week),
+    [schoolYear, reportType, week]
+  );
+
+  const periodRows = useMemo(() => {
+    const [start, end] = reportRange;
+
+    return reportRows.filter(r =>
+      r.booking_date >= start &&
+      r.booking_date <= end &&
+      (reportRoom === "Tất cả phòng" || r.room_name === reportRoom)
+    );
+  }, [reportRows, reportRange, reportRoom]);
+
+  const teacherStats = useMemo(() => {
+    const [start, end] = reportRange;
+    const inRange = reportRows.filter(
+      r => r.booking_date >= start && r.booking_date <= end
+    );
+
+    const map = new Map();
+
+    for (const r of inRange) {
+      const displayName =
+        (r.teacher_name || "Chưa có tên").trim() || "Chưa có tên";
+
+      const key = displayName.toLocaleLowerCase("vi-VN");
+
+      if (!map.has(key)) {
+        map.set(key, {
+          name: displayName,
+          rooms: Object.fromEntries(ROOMS.map(x => [x, 0])),
+          total: 0
+        });
+      }
+
+      const item = map.get(key);
+
+      if (ROOMS.includes(r.room_name)) {
+        item.rooms[r.room_name] += 1;
+      }
+
+      item.total += 1;
+    }
+
+    return [...map.values()].sort(
+      (a, b) => a.name.localeCompare(b.name, "vi")
+    );
+  }, [reportRows, reportRange]);
+
   function exportCSV() {
     const header = [
       "Năm học", "Phòng", "Ngày", "Thứ", "Tiết",
       "Giáo viên", "Tên bài dạy", "Bộ dụng cụ thí nghiệm"
     ];
 
-    const lines = rows.map(r => [
+    const sorted = [...periodRows].sort((a, b) =>
+      a.booking_date.localeCompare(b.booking_date) ||
+      Number(a.period) - Number(b.period)
+    );
+
+    const lines = sorted.map(r => [
       r.school_year || schoolYear,
-      r.room_name || room,
+      r.room_name || "",
       r.booking_date,
       DAYS[new Date(r.booking_date + "T12:00:00").getDay()],
       r.period,
@@ -510,7 +641,22 @@ Ma nay dung de sua hoac xoa phieu dang ky.
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `Lich_${room.replaceAll(" ", "_")}_${week}.csv`;
+
+    const labels = {
+      week: "Tuan",
+      semester1: "Hoc_ky_I",
+      semester2: "Hoc_ky_II",
+      year: "Ca_nam"
+    };
+
+    const roomLabel =
+      reportRoom === "Tất cả phòng"
+        ? "Tat_ca_phong"
+        : reportRoom.replaceAll(" ", "_");
+
+    a.download =
+      `Ho_so_to_chuyen_mon_${labels[reportType]}_${roomLabel}_${schoolYear}.csv`;
+
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -530,31 +676,32 @@ Ma nay dung de sua hoac xoa phieu dang ky.
   if (!configured) {
     return (
       <main className="shell">
+        <header className="school-header">
+          <div className="school-brand">
+            <img
+              src="/school-logo.jpg"
+              alt="Logo THPT Hai Bà Trưng"
+              className="school-logo"
+            />
+            <div className="headcopy">
+              <h1>HỆ THỐNG ĐĂNG KÝ PHÒNG BỘ MÔN</h1>
+              <p>TRƯỜNG THPT HAI BÀ TRƯNG – THÀNH PHỐ HUẾ</p>
+            </div>
+          </div>
+        </header>
 
-<header className="school-header">
-  <div className="school-brand">
-    <img
-      src="/school-logo.jpg"
-      alt="Logo THPT Hai Bà Trưng"
-      className="school-logo"
-    />
-    <div className="headcopy">
-      <h1>HỆ THỐNG ĐĂNG KÝ PHÒNG BỘ MÔN</h1>
-      <p>TRƯỜNG THPT HAI BÀ TRƯNG – THÀNH PHỐ HUẾ</p>
-    </div>
-  </div>
-</header>
-
-<div className="school-banner">
-  <img
-    src="/school-gate.jpg"
-    alt="Cổng trường THPT Hai Bà Trưng"
-  />
-</div>
+        <div className="school-banner">
+          <img
+            src="/school-gate.jpg"
+            alt="Cổng trường THPT Hai Bà Trưng"
+          />
+        </div>
 
         <section className="panel">
           <h2>Chưa cấu hình cơ sở dữ liệu</h2>
-          <p>Kiểm tra VITE_SUPABASE_URL và VITE_SUPABASE_ANON_KEY trong tệp .env.</p>
+          <p>
+            Kiểm tra VITE_SUPABASE_URL và VITE_SUPABASE_ANON_KEY trong tệp .env.
+          </p>
         </section>
       </main>
     );
@@ -562,326 +709,583 @@ Ma nay dung de sua hoac xoa phieu dang ky.
 
   return (
     <main className="shell">
-
-<header className="school-header">
-  <div className="school-brand">
-    <img
-      src="/school-logo.jpg"
-      alt="Logo THPT Hai Bà Trưng"
-      className="school-logo"
-    />
-    <div className="headcopy">
-      <h1>HỆ THỐNG ĐĂNG KÝ PHÒNG BỘ MÔN</h1>
-      <p>TRƯỜNG THPT HAI BÀ TRƯNG – THÀNH PHỐ HUẾ</p>
-    </div>
-  </div>
-</header>
-
-<div className="school-banner">
-  <img
-    src="/school-gate.jpg"
-    alt="Cổng trường THPT Hai Bà Trưng"
-  />
-</div>
-
-
-      <section className="welcome">
-        <div>
-          <b>Chào mừng thầy cô đến với hệ thống đăng ký phòng bộ môn</b>
-          <p>Không cần đăng nhập · Xem lịch sử dụng các phòng</p>
+      <header className="school-header">
+        <div className="school-brand">
+          <img
+            src="/school-logo.jpg"
+            alt="Logo THPT Hai Bà Trưng"
+            className="school-logo"
+          />
+          <div className="headcopy">
+            <h1>HỆ THỐNG ĐĂNG KÝ PHÒNG BỘ MÔN</h1>
+            <p>TRƯỜNG THPT HAI BÀ TRƯNG – THÀNH PHỐ HUẾ</p>
+          </div>
         </div>
-      </section>
+      </header>
 
-      <section className="panel selectors">
-        <label>
-          Năm học
-          <select value={schoolYear} onChange={e => setSchoolYear(e.target.value)}>
-            {SCHOOL_YEARS.map(y => (
-              <option value={y} key={y}>Năm học {y}</option>
-            ))}
-          </select>
-        </label>
+      <div className="school-banner">
+        <img
+          src="/school-gate.jpg"
+          alt="Cổng trường THPT Hai Bà Trưng"
+        />
+      </div>
 
-        <label>
-          Phòng bộ môn
-          <select value={room} onChange={e => setRoom(e.target.value)}>
-            {ROOMS.map(r => <option value={r} key={r}>{r}</option>)}
-          </select>
-        </label>
-      </section>
-
-      <nav>
+      {/* MENU CHUYỂN GIỮA HAI TRANG */}
+      <nav className="main-menu">
         <button
-          className={view === "week" ? "active" : ""}
-          onClick={() => setView("week")}
+          className={activePage === "booking" ? "active" : ""}
+          onClick={() => {
+            setActivePage("booking");
+            setNotice("");
+          }}
         >
-          <CalendarDays size={16} /> Lịch tuần
+          <CalendarDays size={16} /> Đăng ký phòng bộ môn
         </button>
 
         <button
-          className={view === "mine" ? "active" : ""}
+          className={activePage === "reports" ? "active" : ""}
           onClick={() => {
-            setView("mine");
-            document.getElementById("my-filter")
-              ?.scrollIntoView({ behavior: "smooth" });
+            setActivePage("reports");
+            setNotice("");
+            refreshReport();
           }}
         >
-          <ClipboardList size={16} /> Lịch theo tên giáo viên
+          <ClipboardList size={16} /> Xuất hồ sơ & Thống kê
         </button>
       </nav>
 
-      {view === "mine" && (
-        <section className="panel" id="my-filter">
-          <label>
-            Nhập họ tên giáo viên để lọc lịch
-            <input
-              value={myTeacherName}
-              onChange={e => setMyTeacherName(e.target.value)}
-              placeholder="Nhập họ và tên giáo viên"
-            />
-          </label>
-          <p className="muted">
-            Đây là chức năng lọc theo tên, không phải xác thực quyền quản lý.
-          </p>
-        </section>
-      )}
+      {/* TRANG ĐĂNG KÝ PHÒNG BỘ MÔN */}
+      {activePage === "booking" && (
+        <>
+          <section className="welcome">
+            <div>
+              <b>Chào mừng thầy cô đến với hệ thống đăng ký phòng bộ môn</b>
+              <p>Không cần đăng nhập · Xem lịch sử dụng các phòng</p>
+            </div>
+          </section>
 
-      <section className="panel">
-        <div className="room-heading">
-          <span className="room-label">{room}</span>
-          <span className="year-label">Năm học {schoolYear}</span>
-        </div>
+          <section className="panel selectors">
+            <label>
+              Năm học
+              <select
+                value={schoolYear}
+                onChange={e => setSchoolYear(e.target.value)}
+              >
+                {SCHOOL_YEARS.map(y => (
+                  <option value={y} key={y}>Năm học {y}</option>
+                ))}
+              </select>
+            </label>
 
-        <div className="weekbar">
-          <button onClick={prev} aria-label="Tuần trước"><ChevronLeft size={20} /></button>
-          <div>
-            <b>Tuần bắt đầu {fmt(week)}</b>
-            <small>Thứ Hai – Thứ Bảy · 10 tiết</small>
-          </div>
-          <button onClick={next} aria-label="Tuần sau"><ChevronRight size={20} /></button>
-        </div>
+            <label>
+              Phòng bộ môn
+              <select
+                value={room}
+                onChange={e => setRoom(e.target.value)}
+              >
+                {ROOMS.map(r => (
+                  <option value={r} key={r}>{r}</option>
+                ))}
+              </select>
+            </label>
+          </section>
 
-        <div className="actions">
-          <button className="outline" onClick={() => setWeek(iso(mondayOf(todayISO())))}>
-            Tuần hiện tại
-          </button>
-          <button className="outline" onClick={refresh} disabled={busy}>
-            <RefreshCw size={14} /> Làm mới
-          </button>
-          <button className="outline" onClick={exportCSV}>
-            <Download size={14} /> Xuất Excel/CSV
-          </button>
-        </div>
-
-        {busy && <p className="muted">Đang tải dữ liệu...</p>}
-
-        <div className="tablewrap">
-          <table className="schedule">
-            <thead>
-              <tr>
-                <th>Ngày</th>
-                {PERIODS.map(p => <th key={p}>Tiết {p}</th>)}
-              </tr>
-            </thead>
-
-            <tbody>
-              {dates.map(date => (
-                <tr key={date}>
-                  <th className="datecell">
-                    {DAYS[new Date(date + "T12:00:00").getDay()]}
-                    <small>{fmt(date)}</small>
-                  </th>
-
-                  {PERIODS.map(p => {
-                    const r = visibleRows.find(
-                      x => x.booking_date === date && Number(x.period) === p
-                    );
-
-                    return (
-                      <td key={p}>
-                        {r ? (
-                          <div className="slot">
-                            <b>{r.teacher_name || "Giáo viên"}</b>
-                            <span>{r.lesson_title}</span>
-
-                            {r.equipment_set && (
-                              <small className="equipment">
-                                Dụng cụ: {r.equipment_set}
-                              </small>
-                            )}
-
-                            {tokens[r.id] && (
-                              <div className="slot-tools">
-                                <button
-                                  type="button"
-                                  title="Sửa phiếu"
-                                  onClick={() => startEdit(r)}
-                                >
-                                  <Pencil size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  title="Xóa phiếu"
-                                  onClick={() => deleteBooking(r)}
-                                >
-                                  <Trash2 size={13} />
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <button className="empty" onClick={() => openNew(date, p)}>
-                            <Plus size={14} />
-                            <span>Đăng ký</span>
-                          </button>
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <p className="legend">
-          Ô có thông tin: đã có người đăng ký · Ô trống: có thể đăng ký.
-          Phiếu có mã quản lý trên thiết bị sẽ hiện nút sửa/xóa.
-        </p>
-      </section>
-
-      <section className="panel" id="booking-form">
-        <h2>{editId ? "Chỉnh sửa phiếu đăng ký" : "Đăng ký sử dụng phòng"}</h2>
-
-        <div className="selected-info">
-          <span>{room}</span>
-          <span>Năm học {schoolYear}</span>
-        </div>
-
-        <form onSubmit={save}>
-          <label>
-            Ngày sử dụng
-            <input
-              type="date"
-              min={dates[0]}
-              max={dates[5]}
-              value={form.booking_date}
-              onChange={e => setForm({ ...form, booking_date: e.target.value })}
-              required
-            />
-          </label>
-
-          <label>
-            Tiết học
-            <select
-              value={form.period}
-              onChange={e => setForm({ ...form, period: Number(e.target.value) })}
+          <nav>
+            <button
+              className={view === "week" ? "active" : ""}
+              onClick={() => setView("week")}
             >
-              {PERIODS.map(p => <option value={p} key={p}>Tiết {p}</option>)}
-            </select>
-          </label>
-
-          <label>
-            Họ và tên giáo viên
-            <input
-              value={form.teacher_name}
-              onChange={e => setForm({ ...form, teacher_name: e.target.value })}
-              maxLength={120}
-              placeholder="Nhập họ và tên giáo viên"
-              required
-            />
-          </label>
-
-          <label>
-            Tên bài dạy / Chủ đề STEM
-            <input
-              value={form.lesson_title}
-              onChange={e => setForm({ ...form, lesson_title: e.target.value })}
-              maxLength={250}
-              placeholder="Ví dụ: Khảo sát định luật Boyle"
-              required
-            />
-          </label>
-
-          <label>
-            Bộ dụng cụ thí nghiệm
-            <textarea
-              value={form.equipment_set}
-              onChange={e => setForm({ ...form, equipment_set: e.target.value })}
-              maxLength={1000}
-              rows={3}
-              placeholder="Nhập tên bộ dụng cụ cần sử dụng (nếu có)"
-            />
-          </label>
-
-          <div className="formbuttons">
-            <button className="primary" disabled={busy}>
-              {busy ? "Đang xử lý..." : editId ? "Lưu thay đổi" : "Xác nhận đăng ký"}
+              <CalendarDays size={16} /> Lịch tuần
             </button>
 
-            {editId && (
-              <button type="button" className="outline" onClick={cancelEdit}>
-                <X size={15} /> Hủy chỉnh sửa
-              </button>
-            )}
-          </div>
-        </form>
+            <button
+              className={view === "mine" ? "active" : ""}
+              onClick={() => {
+                setView("mine");
+                document.getElementById("my-filter")
+                  ?.scrollIntoView({ behavior: "smooth" });
+              }}
+            >
+              <ClipboardList size={16} /> Lịch theo tên giáo viên
+            </button>
+          </nav>
 
-        {notice && <p className="notice">{notice}</p>}
+          {view === "mine" && (
+            <section className="panel" id="my-filter">
+              <label>
+                Nhập họ tên giáo viên để lọc lịch
+                <input
+                  value={myTeacherName}
+                  onChange={e => setMyTeacherName(e.target.value)}
+                  placeholder="Nhập họ và tên giáo viên"
+                />
+              </label>
+              <p className="muted">
+                Đây là chức năng lọc theo tên, không phải xác thực quyền quản lý.
+              </p>
+            </section>
+          )}
 
-        {lastCreated && (
-          <div className="token-result">
-            <h3><ShieldCheck size={18} /> Mã quản lý phiếu vừa tạo</h3>
-            <p>Hãy lưu mã này. Thầy cần mã để sửa hoặc xóa phiếu khi đổi máy.</p>
-            <textarea readOnly rows={2} value={lastCreated.token} />
-            <div className="formbuttons">
-              <button type="button" className="primary" onClick={() => copyToken(lastCreated.token)}>
-                <Copy size={15} /> Sao chép mã
+          <section className="panel">
+            <div className="room-heading">
+              <span className="room-label">{room}</span>
+              <span className="year-label">Năm học {schoolYear}</span>
+            </div>
+
+            <div className="weekbar">
+              <button onClick={prev} aria-label="Tuần trước">
+                <ChevronLeft size={20} />
               </button>
-              <button type="button" className="outline" onClick={() => downloadToken(lastCreated)}>
-                <Download size={15} /> Tải mã về máy
+
+              <div>
+                <b>Tuần bắt đầu {fmt(week)}</b>
+                <small>Thứ Hai – Thứ Bảy · 10 tiết</small>
+              </div>
+
+              <button onClick={next} aria-label="Tuần sau">
+                <ChevronRight size={20} />
               </button>
             </div>
-          </div>
-        )}
-      </section>
 
-      <section className="panel">
-        <h2><KeyRound size={18} /> Khôi phục mã quản lý khi đổi máy</h2>
-        <p className="muted">
-          Nhập mã đã lưu trong tệp dự phòng để lấy lại quyền sửa hoặc xóa phiếu.
-        </p>
+            <div className="actions">
+              <button
+                className="outline"
+                onClick={() => setWeek(iso(mondayOf(todayISO())))}
+              >
+                Tuần hiện tại
+              </button>
 
-        <form onSubmit={recoverBooking}>
-          <label>
-            Mã quản lý
-            <textarea
-              rows={2}
-              value={recoveryToken}
-              onChange={e => setRecoveryToken(e.target.value)}
-              placeholder="Dán mã quản lý gồm 43 ký tự vào đây"
-              required
-            />
-          </label>
-          <button className="primary" disabled={busy}>
-            {busy ? "Đang kiểm tra..." : "Khôi phục quyền quản lý"}
-          </button>
-        </form>
+              <button
+                className="outline"
+                onClick={refresh}
+                disabled={busy}
+              >
+                <RefreshCw size={14} /> Làm mới
+              </button>
+            </div>
 
-        {recoveryResult && (
-          <div className="recovery-result">
-            <b>Đã khôi phục phiếu:</b>
-            <p>{recoveryResult.teacher_name} – {recoveryResult.lesson_title}</p>
-            <p>
-              {recoveryResult.room_name} · {fmt(recoveryResult.booking_date)}
-              · Tiết {recoveryResult.period}
+            {busy && <p className="muted">Đang tải dữ liệu...</p>}
+
+            <div className="tablewrap">
+              <table className="schedule">
+                <thead>
+                  <tr>
+                    <th>Ngày</th>
+                    {PERIODS.map(p => <th key={p}>Tiết {p}</th>)}
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {dates.map(date => (
+                    <tr key={date}>
+                      <th className="datecell">
+                        {DAYS[new Date(date + "T12:00:00").getDay()]}
+                        <small>{fmt(date)}</small>
+                      </th>
+
+                      {PERIODS.map(p => {
+                        const r = visibleRows.find(
+                          x =>
+                            x.booking_date === date &&
+                            Number(x.period) === p
+                        );
+
+                        return (
+                          <td key={p}>
+                            {r ? (
+                              <div className="slot">
+                                <b>{r.teacher_name || "Giáo viên"}</b>
+                                <span>{r.lesson_title}</span>
+
+                                {r.equipment_set && (
+                                  <small className="equipment">
+                                    Dụng cụ: {r.equipment_set}
+                                  </small>
+                                )}
+
+                                {tokens[r.id] && (
+                                  <div className="slot-tools">
+                                    <button
+                                      type="button"
+                                      title="Sửa phiếu"
+                                      onClick={() => startEdit(r)}
+                                    >
+                                      <Pencil size={13} />
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      title="Xóa phiếu"
+                                      onClick={() => deleteBooking(r)}
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <button
+                                className="empty"
+                                onClick={() => openNew(date, p)}
+                              >
+                                <Plus size={14} />
+                                <span>Đăng ký</span>
+                              </button>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <p className="legend">
+              Ô có thông tin: đã có người đăng ký · Ô trống: có thể đăng ký.
+              Phiếu có mã quản lý trên thiết bị sẽ hiện nút sửa/xóa.
             </p>
-            <small>
-              Thầy hãy chọn đúng năm học và phòng để tìm phiếu trong lịch.
-            </small>
-          </div>
-        )}
-      </section>
+          </section>
+
+          <section className="panel" id="booking-form">
+            <h2>
+              {editId ? "Chỉnh sửa phiếu đăng ký" : "Đăng ký sử dụng phòng"}
+            </h2>
+
+            <div className="selected-info">
+              <span>{room}</span>
+              <span>Năm học {schoolYear}</span>
+            </div>
+
+            <form onSubmit={save}>
+              <label>
+                Ngày sử dụng
+                <input
+                  type="date"
+                  min={dates[0]}
+                  max={dates[5]}
+                  value={form.booking_date}
+                  onChange={e =>
+                    setForm({ ...form, booking_date: e.target.value })
+                  }
+                  required
+                />
+              </label>
+
+              <label>
+                Tiết học
+                <select
+                  value={form.period}
+                  onChange={e =>
+                    setForm({ ...form, period: Number(e.target.value) })
+                  }
+                >
+                  {PERIODS.map(p => (
+                    <option value={p} key={p}>Tiết {p}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label>
+                Họ và tên giáo viên
+                <input
+                  value={form.teacher_name}
+                  onChange={e =>
+                    setForm({ ...form, teacher_name: e.target.value })
+                  }
+                  maxLength={120}
+                  placeholder="Nhập họ và tên giáo viên"
+                  required
+                />
+              </label>
+
+              <label>
+                Tên bài dạy / Chủ đề STEM
+                <input
+                  value={form.lesson_title}
+                  onChange={e =>
+                    setForm({ ...form, lesson_title: e.target.value })
+                  }
+                  maxLength={250}
+                  placeholder="Ví dụ: Khảo sát định luật Boyle"
+                  required
+                />
+              </label>
+
+              <label>
+                Bộ dụng cụ thí nghiệm
+                <textarea
+                  value={form.equipment_set}
+                  onChange={e =>
+                    setForm({ ...form, equipment_set: e.target.value })
+                  }
+                  maxLength={1000}
+                  rows={3}
+                  placeholder="Nhập tên bộ dụng cụ cần sử dụng (nếu có)"
+                />
+              </label>
+
+              <div className="formbuttons">
+                <button className="primary" disabled={busy}>
+                  {busy
+                    ? "Đang xử lý..."
+                    : editId
+                      ? "Lưu thay đổi"
+                      : "Xác nhận đăng ký"}
+                </button>
+
+                {editId && (
+                  <button
+                    type="button"
+                    className="outline"
+                    onClick={cancelEdit}
+                  >
+                    <X size={15} /> Hủy chỉnh sửa
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {notice && <p className="notice">{notice}</p>}
+
+            {lastCreated && (
+              <div className="token-result">
+                <h3>
+                  <ShieldCheck size={18} /> Mã quản lý phiếu vừa tạo
+                </h3>
+
+                <p>
+                  Hãy lưu mã này. Thầy cần mã để sửa hoặc xóa phiếu khi đổi máy.
+                </p>
+
+                <textarea
+                  readOnly
+                  rows={2}
+                  value={lastCreated.token}
+                />
+
+                <div className="formbuttons">
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => copyToken(lastCreated.token)}
+                  >
+                    <Copy size={15} /> Sao chép mã
+                  </button>
+
+                  <button
+                    type="button"
+                    className="outline"
+                    onClick={() => downloadToken(lastCreated)}
+                  >
+                    <Download size={15} /> Tải mã về máy
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          <section className="panel">
+            <h2>
+              <KeyRound size={18} /> Khôi phục mã quản lý khi đổi máy
+            </h2>
+
+            <p className="muted">
+              Nhập mã đã lưu trong tệp dự phòng để lấy lại quyền sửa hoặc xóa phiếu.
+            </p>
+
+            <form onSubmit={recoverBooking}>
+              <label>
+                Mã quản lý
+                <textarea
+                  rows={2}
+                  value={recoveryToken}
+                  onChange={e => setRecoveryToken(e.target.value)}
+                  placeholder="Dán mã quản lý gồm 43 ký tự vào đây"
+                  required
+                />
+              </label>
+
+              <button className="primary" disabled={busy}>
+                {busy ? "Đang kiểm tra..." : "Khôi phục quyền quản lý"}
+              </button>
+            </form>
+
+            {recoveryResult && (
+              <div className="recovery-result">
+                <b>Đã khôi phục phiếu:</b>
+                <p>
+                  {recoveryResult.teacher_name} – {recoveryResult.lesson_title}
+                </p>
+                <p>
+                  {recoveryResult.room_name} · {fmt(recoveryResult.booking_date)}
+                  · Tiết {recoveryResult.period}
+                </p>
+                <small>
+                  Thầy hãy chọn đúng năm học và phòng để tìm phiếu trong lịch.
+                </small>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      {/* TRANG XUẤT HỒ SƠ VÀ THỐNG KÊ */}
+      {activePage === "reports" && (
+        <>
+          <section className="welcome">
+            <div>
+              <b>Xuất hồ sơ và thống kê Tổ chuyên môn</b>
+              <p>Tổng hợp lịch đăng ký sử dụng bốn phòng bộ môn</p>
+            </div>
+          </section>
+
+          <section className="panel selectors">
+            <label>
+              Năm học
+              <select
+                value={schoolYear}
+                onChange={e => setSchoolYear(e.target.value)}
+              >
+                {SCHOOL_YEARS.map(y => (
+                  <option value={y} key={y}>Năm học {y}</option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              Phạm vi thời gian
+              <select
+                value={reportType}
+                onChange={e => setReportType(e.target.value)}
+              >
+                <option value="week">Lịch theo tuần đang xem</option>
+                <option value="semester1">Toàn bộ học kỳ I</option>
+                <option value="semester2">Toàn bộ học kỳ II</option>
+                <option value="year">Toàn bộ năm học</option>
+              </select>
+            </label>
+
+            <label>
+              Phòng xuất dữ liệu
+              <select
+                value={reportRoom}
+                onChange={e => setReportRoom(e.target.value)}
+              >
+                <option value="Tất cả phòng">Tất cả phòng</option>
+                {ROOMS.map(r => (
+                  <option value={r} key={r}>{r}</option>
+                ))}
+              </select>
+            </label>
+          </section>
+
+          <section className="panel">
+            <h2>
+              <ClipboardList size={18} /> Xuất hồ sơ Tổ chuyên môn
+            </h2>
+
+            <p className="muted">
+              Thời gian: {fmt(reportRange[0])} – {fmt(reportRange[1])}.
+            </p>
+
+            <div className="actions">
+              <button
+                className="primary"
+                onClick={exportCSV}
+                disabled={reportBusy}
+              >
+                <Download size={15} /> Xuất hồ sơ CSV (mở bằng Excel)
+              </button>
+
+              <button
+                className="outline"
+                onClick={refreshReport}
+                disabled={reportBusy}
+              >
+                <RefreshCw size={14} /> Cập nhật dữ liệu
+              </button>
+            </div>
+
+            <p className="muted">
+              Hồ sơ xuất theo phạm vi thời gian và phòng đã chọn ở phía trên.
+              Tệp CSV có thể mở bằng Microsoft Excel.
+            </p>
+          </section>
+
+          <section className="panel">
+            <h2>Thống kê số tiết đăng ký của giáo viên</h2>
+
+            <p className="muted">
+              Bảng thống kê luôn tổng hợp cả bốn phòng, không phụ thuộc lựa chọn
+              phòng xuất dữ liệu.
+            </p>
+
+            {reportBusy ? (
+              <p className="muted">Đang tải dữ liệu thống kê...</p>
+            ) : (
+              <div className="tablewrap">
+                <table className="schedule">
+                  <thead>
+                    <tr>
+                      <th>Giáo viên</th>
+                      {ROOMS.map(r => (
+                        <th key={r}>{r.replace("Phòng ", "")}</th>
+                      ))}
+                      <th>Tổng số tiết</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {teacherStats.length ? (
+                      teacherStats.map(t => (
+                        <tr key={t.name}>
+                          <th className="datecell">{t.name}</th>
+                          {ROOMS.map(r => (
+                            <td key={r}>{t.rooms[r]}</td>
+                          ))}
+                          <td><b>{t.total}</b></td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={ROOMS.length + 2}>
+                          Chưa có dữ liệu trong khoảng thời gian này.
+                        </td>
+                      </tr>
+                    )}
+
+                    <tr>
+                      <th className="datecell">Tổng số tiết</th>
+                      {ROOMS.map(r => (
+                        <td key={r}>
+                          <b>
+                            {teacherStats.reduce(
+                              (sum, t) => sum + t.rooms[r], 0
+                            )}
+                          </b>
+                        </td>
+                      ))}
+                      <td>
+                        <b>
+                          {teacherStats.reduce(
+                            (sum, t) => sum + t.total, 0
+                          )}
+                        </b>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <p className="muted">
+              Một giáo viên đăng ký ở nhiều phòng được gộp thành một dòng
+              và cộng tổng số tiết của tất cả các phòng.
+            </p>
+          </section>
+        </>
+      )}
 
       <footer>
         HỆ THỐNG ĐĂNG KÝ PHÒNG BỘ MÔN · THPT HAI BÀ TRƯNG
