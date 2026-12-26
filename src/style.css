@@ -605,3 +605,32 @@ button:disabled {
     height: 180px;
   }
 }
+.date-input-wrap {
+  position: relative;
+  width: 100%;
+  margin-top: 7px;
+}
+
+.date-input-display {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 43px;
+  padding: 12px;
+  border: 1px solid #ead5dc;
+  border-radius: 9px;
+  background: #fffdfd;
+  color: #49313a;
+  font: inherit;
+}
+
+.date-input-native {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+}

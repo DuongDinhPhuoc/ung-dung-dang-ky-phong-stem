@@ -959,18 +959,24 @@ Ma nay dung de sua hoac xoa phieu dang ky.
 
             <form onSubmit={save}>
               <label>
-                Ngày sử dụng
-                <input
-                  type="date"
-                  min={dates[0]}
-                  max={dates[5]}
-                  value={form.booking_date}
-                  onChange={e =>
-                    setForm({ ...form, booking_date: e.target.value })
-                  }
-                  required
-                />
-              </label>
+  Ngày sử dụng
+  <div className="date-input-wrap">
+    <span className="date-input-display">
+      {fmt(form.booking_date)}
+    </span>
+    <input
+      className="date-input-native"
+      type="date"
+      min={dates[0]}
+      max={dates[5]}
+      value={form.booking_date}
+      onChange={e =>
+        setForm({ ...form, booking_date: e.target.value })
+      }
+      required
+    />
+  </div>
+</label>
 
               <label>
                 Tiết học
